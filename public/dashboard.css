@@ -1,4 +1,5 @@
 /* ── 폰트 ── */
+@import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.css');
 @font-face {
   font-family: 'Pretendard';
   font-weight: 500;
@@ -8,8 +9,8 @@
 /* ── 리셋 & 변수 ── */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 :root {
-  --brand: #1565c0;
-  --brand-hover: #0d47a1;
+  --brand: #111111;
+  --brand-hover: #333333;
   --danger: #e53935;
   --success: #43a047;
   --bg: #f5f7fa;
@@ -20,7 +21,7 @@
   --shadow: 0 1px 4px rgba(0,0,0,.07);
   --radius: 8px;
 }
-body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+body { font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
 
 /* ── 헤더 ── */
 .site-header { background: #fff; border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 100; }
@@ -67,11 +68,11 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; b
 .img-row { display: flex; align-items: center; gap: 12px; background: var(--card-bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px; box-shadow: var(--shadow); transition: box-shadow .15s; }
 .img-row:hover { box-shadow: 0 2px 10px rgba(0,0,0,.1); }
 
-.row__view { flex-shrink: 0; background: #f0f4ff; color: var(--brand); border: 1px solid #c5d8ff; border-radius: 6px; padding: 5px 12px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; transition: all .15s; }
+.row__view { flex-shrink: 0; background: #f0f0f0; color: var(--brand); border: 1px solid #d4d4d4; border-radius: 6px; padding: 5px 12px; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; transition: all .15s; }
 .row__view:hover { background: var(--brand); color: #fff; border-color: var(--brand); }
 
 .row__url { flex: 1; min-width: 0; font-size: 13px; color: var(--brand); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 8px; border-radius: 5px; border: 1px solid transparent; transition: all .15s; }
-.row__url:hover { background: #f0f4ff; border-color: #c5d8ff; }
+.row__url:hover { background: #f5f5f5; border-color: #d4d4d4; }
 .row__url.copied { background: #e8f5e9; color: var(--success); border-color: #a5d6a7; }
 
 .row__memo { flex: 0 0 180px; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
