@@ -591,7 +591,7 @@ app.get('/dashboard-data', (req, res) => {
         blogUrl = best ? best[0] : null;
       }
       return { ...img, blogUrl };
-    }).sort((a,b) => Number(b.id||0) - Number(a.id||0));
+    }).sort((a,b) => parseInt(b.id||'0', 10) - parseInt(a.id||'0', 10));
 
     // 블로그 필터 (서버사이드)
     const filtered = blogFilter
