@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
-  <title>이미지 다중 URL</title>
+  <title>대량 URL 생성</title>
   <link rel="stylesheet" href="multi-memo.css" />
   <script src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
 </head>
@@ -26,40 +26,60 @@
   <main class="section">
     <div class="container">
 
-      <h1 class="page-title">다중 이미지 업로드</h1>
-      <p class="page-subtitle">여러개의 이미지와 메모로 공유 URL을 생성하세요.</p>
+      <h1 class="page-title">대량 URL 생성</h1>
+      <p class="page-subtitle">이미지 1개 + 엑셀 메모 목록 → URL 자동 생성</p>
+
+      <!-- 사용 방법 안내 -->
+      <section class="guide-card">
+        <div class="guide-title">사용 방법</div>
+        <ol class="guide-steps">
+          <li><strong>STEP 1</strong> &nbsp;아래 <b>엑셀 템플릿 다운로드</b>를 눌러 템플릿을 받습니다.</li>
+          <li><strong>STEP 2</strong> &nbsp;A열에 메모(블로그 ID 등)를 한 줄씩 입력 후 저장합니다.</li>
+          <li><strong>STEP 3</strong> &nbsp;업로드할 이미지 1개를 선택합니다.</li>
+          <li><strong>STEP 4</strong> &nbsp;작성한 엑셀 파일을 선택합니다.</li>
+          <li><strong>STEP 5</strong> &nbsp;<b>업로드</b> 버튼을 누르면 메모 수만큼 URL이 자동 생성됩니다.</li>
+        </ol>
+        <div class="guide-note">
+          💡 이미지는 같지만 URL은 각각 별개입니다. 블로거별로 서로 다른 URL을 배포할 때 사용하세요.
+        </div>
+        <button type="button" class="btn btn--outline btn--sm" id="templateDownloadBtn">엑셀 템플릿 다운로드</button>
+      </section>
 
       <section class="card">
         <form id="multiMemoForm">
-          <!-- 이미지 업로드 -->
-          <label class="form-label">IMAGE</label>
+
+          <!-- STEP 3: 이미지 업로드 -->
+          <label class="form-label">
+            <span class="step-badge">STEP 3</span> IMAGE — 업로드할 이미지 선택
+          </label>
           <label class="filebox" for="multiMemoImage">
             <input id="multiMemoImage" name="image" type="file" accept="image/*" required />
             <span class="filebox__icon">📁</span>
             <span class="filebox__text">이미지를 선택하세요.</span>
           </label>
 
-          <!-- 엑셀 업로드 -->
-          <label class="form-label">EXCEL</label>
+          <!-- STEP 4: 엑셀 업로드 -->
+          <label class="form-label" style="margin-top:18px;">
+            <span class="step-badge">STEP 4</span> EXCEL — 메모 목록 엑셀 선택
+          </label>
           <label class="filebox is-accent" for="multiMemoExcel">
             <input id="multiMemoExcel" type="file" accept=".xlsx,.csv" />
             <span class="filebox__icon">📄</span>
-            <span class="filebox__text">엑셀 파일을 선택하세요.</span>
+            <span class="filebox__text">엑셀 파일을 선택하세요. (A열에 메모 목록)</span>
           </label>
 
           <div id="multiMemoPreview" class="pill hidden"></div>
           <div id="multiMemoExcelName" class="pill pill--muted hidden"></div>
+          <div id="multiMemoCount" class="pill pill--info hidden"></div>
 
           <div class="actions">
-            <!-- index와 동일한 버튼 구성/톤 -->
-            <button type="button" class="btn btn--dark" onclick="location.href='index.html'">URL</button>
-            <button type="submit" class="btn">업로드</button>
+            <button type="button" class="btn btn--dark" onclick="location.href='index.html'">단일 URL</button>
+            <button type="submit" class="btn" id="multiSubmitBtn">업로드</button>
           </div>
         </form>
 
         <!-- 결과 영역 (script.js가 채움) -->
         <div id="multiMemoResult" class="result">
-          <!-- script.js에서 .result-box 구조로 렌더 -->
         </div>
       </section>
 
@@ -68,5 +88,42 @@
   </main>
 
   <script src="script.js"></script>
+  <script>
+    // 엑셀 템플릿 다운로드
+    document.getElementById('templateDownloadBtn').addEventListener('click', function() {
+      if (typeof XLSX === 'undefined') { alert('라이브러리 로딩 중입니다. 잠시 후 다시 눌러주세요.'); return; }
+      const sampleData = [
+        ['메모'],
+        ['blog.naver.com/example1'],
+        ['blog.naver.com/example2'],
+        ['blog.naver.com/example3'],
+      ];
+      const ws = XLSX.utils.aoa_to_sheet(sampleData);
+      ws['!cols'] = [{ wch: 40 }];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, '메모목록');
+      XLSX.writeFile(wb, '대량업로드_템플릿.xlsx');
+    });
+
+    // 엑셀 파일 선택 시 메모 개수 미리보기
+    document.getElementById('multiMemoExcel').addEventListener('change', function(e) {
+      const file = e.target.files?.[0];
+      const countDiv = document.getElementById('multiMemoCount');
+      if (!file || typeof XLSX === 'undefined') return;
+      const reader = new FileReader();
+      reader.onload = function(evt) {
+        const data = new Uint8Array(evt.target.result);
+        const wb = XLSX.read(data, { type: 'array' });
+        const sheet = wb.Sheets[wb.SheetNames[0]];
+        const rows = XLSX.utils.sheet_to_json(sheet, { header: 1 });
+        let memos = rows.map(r => r[0] ? r[0].toString() : '').filter(Boolean);
+        if (memos.length && memos[0].includes('메모')) memos = memos.slice(1);
+        countDiv.textContent = `메모 ${memos.length}개 인식됨 → URL ${memos.length}개 생성 예정`;
+        countDiv.classList.remove('hidden');
+        countDiv.style.display = '';
+      };
+      reader.readAsArrayBuffer(file);
+    });
+  </script>
 </body>
 </html>
