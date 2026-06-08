@@ -383,8 +383,21 @@ function renderCompactResult({ mount, imageUrl, items }) {
   const grid = $('#imageGrid');
   if (!grid) return;
 
-  let allImages = [];
+  let pageImages = [];   // 현재 페이지 이미지
+  let currentPage = 1;
+  let totalPages  = 1;
+  let totalCount  = 0;
   let filterValue = '';
+
+  async function loadPage(page) {
+    const params = new URLSearchParams({ page, limit: 20 });
+    if (filterValue) params.set('blog', filterValue);
+    const data = await j(`/dashboard-data?${params}`);
+    pageImages  = data.items || [];
+    totalPages  = data.totalPages || 1;
+    totalCount  = data.total || 0;
+    currentPage = data.page || page;
+  }
 
   (async function init(){
     try {
@@ -394,10 +407,9 @@ function renderCompactResult({ mount, imageUrl, items }) {
       const whoami = $('#whoami');
       if (whoami) whoami.textContent = me.role === 'admin' ? `관리자 ${me.id}` : me.id;
 
-      const images = await j('/dashboard-data');
-      allImages = images.sort((a,b) => Number(b.id||0) - Number(a.id||0));
-
+      await loadPage(1);
       renderImageList();
+      renderPagination();
       wireTopbarButtons(me);
       wireBlogFilter();
       wireImagePopup();
@@ -413,20 +425,64 @@ function renderCompactResult({ mount, imageUrl, items }) {
     const clearBtn = $('#blogFilterClear');
     if (!input) return;
 
+    let debounceTimer;
     input.addEventListener('input', () => {
       filterValue = input.value.trim();
       if (clearBtn) clearBtn.style.display = filterValue ? '' : 'none';
-      renderImageList();
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(async () => {
+        currentPage = 1;
+        await loadPage(1);
+        renderImageList();
+        renderPagination();
+      }, 300);
     });
 
     if (clearBtn) {
-      clearBtn.addEventListener('click', () => {
+      clearBtn.addEventListener('click', async () => {
         input.value = '';
         filterValue = '';
         clearBtn.style.display = 'none';
+        currentPage = 1;
+        await loadPage(1);
         renderImageList();
+        renderPagination();
       });
     }
+  }
+
+  /* ── 페이지네이션 렌더 ── */
+  function renderPagination() {
+    let pager = $('#dashPager');
+    if (!pager) {
+      pager = document.createElement('div');
+      pager.id = 'dashPager';
+      pager.style.cssText = 'display:flex;align-items:center;gap:8px;justify-content:center;padding:16px 0;';
+      grid.parentNode.insertBefore(pager, grid.nextSibling);
+    }
+    if (totalPages <= 1) { pager.innerHTML = ''; return; }
+
+    const start = Math.max(1, currentPage - 2);
+    const end   = Math.min(totalPages, currentPage + 2);
+    let html = `<button class="btn btn--ghost btn--sm" data-page="${currentPage - 1}" ${currentPage <= 1 ? 'disabled' : ''}>‹</button>`;
+    for (let p = start; p <= end; p++) {
+      html += `<button class="btn btn--sm ${p === currentPage ? 'btn--primary' : 'btn--ghost'}" data-page="${p}">${p}</button>`;
+    }
+    html += `<button class="btn btn--ghost btn--sm" data-page="${currentPage + 1}" ${currentPage >= totalPages ? 'disabled' : ''}>›</button>`;
+    html += `<span style="font-size:12px;color:#9ca3af;">${currentPage}/${totalPages}p (${totalCount}개)</span>`;
+    pager.innerHTML = html;
+
+    pager.querySelectorAll('[data-page]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const p = parseInt(btn.dataset.page);
+        if (isNaN(p) || p < 1 || p > totalPages) return;
+        currentPage = p;
+        await loadPage(currentPage);
+        renderImageList();
+        renderPagination();
+        grid.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    });
   }
 
   /* ── 이미지 팝업 ── */
@@ -453,22 +509,11 @@ function renderCompactResult({ mount, imageUrl, items }) {
     popup.classList.remove('hidden');
   }
 
-  /* ── 필터 적용 이미지 목록 ── */
-  function filteredImages() {
-    if (!filterValue) return allImages;
-    const q = filterValue.toLowerCase();
-    return allImages.filter(img => {
-      const tr = img.topReferers;
-      if (!tr || typeof tr !== 'object') return false;
-      return Object.keys(tr).some(k => k.toLowerCase().includes(q));
-    });
-  }
-
   /* ── 이미지 행 렌더 ── */
   function renderImageList() {
-    const images = filteredImages();
+    const images = pageImages;
     const count = $('#imageCount');
-    if (count) count.textContent = `(${images.length}개)`;
+    if (count) count.textContent = `(${totalCount}개)`;
 
     grid.innerHTML = '';
 
@@ -536,10 +581,10 @@ function renderCompactResult({ mount, imageUrl, items }) {
         try {
           const r = await j(`/image/${imgId}`, { method: 'DELETE' });
           if (r?.success) {
-            grid.querySelector(`.img-row[data-image-id="${imgId}"]`)?.remove();
-            allImages = allImages.filter(i => (i.id || (i.url||'').split('/').pop()) !== imgId);
-            const count = $('#imageCount');
-            if (count) count.textContent = `(${filteredImages().length}개)`;
+            totalCount = Math.max(0, totalCount - 1);
+            await loadPage(currentPage > totalPages ? totalPages : currentPage);
+            renderImageList();
+            renderPagination();
             showToast('삭제됐습니다.', 'success');
           }
         } catch { showToast('삭제 실패', 'error'); }
@@ -584,7 +629,7 @@ function renderCompactResult({ mount, imageUrl, items }) {
           const el = row.querySelector('.row__replaced');
           if (el) el.textContent = `마지막 교체: ${formatDate(data.replacedAt)}`;
         }
-        const imgObj = allImages.find(i => (i.id || (i.url||'').split('/').pop()) === replaceTargetId);
+        const imgObj = pageImages.find(i => (i.id || (i.url||'').split('/').pop()) === replaceTargetId);
         if (imgObj) imgObj.replacedAt = data.replacedAt;
       }
       showToast(`${label} 교체됐습니다.`, 'success');
@@ -713,7 +758,7 @@ function renderCompactResult({ mount, imageUrl, items }) {
     const filteredExcelBtn = $('#filteredExcelDownload');
     if (filteredExcelBtn) {
       filteredExcelBtn.onclick = () => {
-        const images = filteredImages();
+        const images = pageImages;
         if (!images.length) { alert('표시된 이미지가 없습니다.'); return; }
         const rows = images.map(img => {
           const id  = img.id || (img.url||'').split('/').pop();
@@ -741,7 +786,7 @@ function renderCompactResult({ mount, imageUrl, items }) {
     const textDlBtn = $('#textDownload');
     if (textDlBtn) {
       textDlBtn.onclick = () => {
-        const rows = allImages.map(img => {
+        const rows = pageImages.map(img => {
           const id  = img.id || (img.url||'').split('/').pop();
           const url = img.url ? `${location.origin}${img.url}` : '';
           const memo = (img.memo||'').replace(/"/g,'""');
@@ -788,7 +833,7 @@ function renderCompactResult({ mount, imageUrl, items }) {
 
     // 현재 텍스트 불러오기
     $('#bulkLoadBtn')?.addEventListener('click', () => {
-      const lines = allImages
+      const lines = pageImages
         .filter(img => img.lastText)
         .map(img => {
           const id  = img.id || (img.url||'').split('/').pop();
@@ -851,7 +896,7 @@ function renderCompactResult({ mount, imageUrl, items }) {
 
   /* ── 상세 모달 ── */
   function openDetailByImgId(imgId) {
-    const img = allImages.find(i => (i.id || (i.url||'').split('/').pop()) === imgId);
+    const img = pageImages.find(i => (i.id || (i.url||'').split('/').pop()) === imgId);
     if (img) openDetail(img);
   }
 

@@ -11,11 +11,14 @@
 const express = require('express');
 const path   = require('path');
 const fs     = require('fs');
+const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
 const multer = require('multer');
 const session = require('express-session');
 const FileStore = require('session-file-store')(session);
 const ExcelJS = require('exceljs');
-const fetch = require('node-fetch');  // 블로그 HTML 서버 사이드 fetch용 (package.json에 이미 포함)
+const fetch = require('node-fetch');
+try { require('dotenv').config(); } catch (_) {}
 
 // 서버사이드 텍스트→PNG 렌더링
 let canvasLib = null;
@@ -83,29 +86,56 @@ app.use((req, res, next) => {
 
 // 세션
 app.use(session({
-  secret: 'your-secret-key',
+  secret: process.env.SESSION_SECRET || 'hwaseon-image-secret-key',
   resave: false,
-  saveUninitialized: true,
+  saveUninitialized: false,
   store: new FileStore({
     path: SESSIONS_DIR,
     ttl: 24 * 60 * 60,
     reapInterval: 60 * 60,
     retries: 0
   }),
-  cookie: { secure: false, maxAge: 24 * 60 * 60 * 1000 }
+  cookie: {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    maxAge: 24 * 60 * 60 * 1000,
+    sameSite: 'lax'
+  }
 }));
 
 // ---- 데이터 로드 ------------------------------------------------------------
+const ADMIN_ID       = process.env.ADMIN_ID       || 'hwaseon';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'hwaseon@00';
+
 let users  = loadJson(USERS_FILE, []);
 let images = loadJson(IMAGES_FILE, []);
 
-// admin 보장
-if (!users.some(u => u.id === 'admin')) {
-  users.unshift({ id: 'admin', pw: 'hwaseon@00', role: 'admin', createdAt: new Date().toISOString() });
-  saveJson(USERS_FILE, users);
-}
 function persistUsers()  { saveJson(USERS_FILE, users); }
 function persistImages() { saveJson(IMAGES_FILE, images); }
+
+// 부트 시 평문 pw → bcrypt 마이그레이션 + admin 계정 보장
+(async function bootMigrate() {
+  let changed = false;
+
+  // 기존 plain pw가 있는 계정을 bcrypt로 변환
+  for (const u of users) {
+    if (u.pw && !u.passwordHash) {
+      u.passwordHash = await bcrypt.hash(u.pw, 10);
+      delete u.pw;
+      changed = true;
+    }
+  }
+
+  // admin 계정 보장
+  const adminUser = users.find(u => u.id === ADMIN_ID);
+  if (!adminUser) {
+    const passwordHash = await bcrypt.hash(ADMIN_PASSWORD, 10);
+    users.unshift({ id: ADMIN_ID, passwordHash, role: 'admin', createdAt: new Date().toISOString() });
+    changed = true;
+  }
+
+  if (changed) persistUsers();
+})();
 
 // ---- 레거시 -> 집계형 마이그레이션 -----------------------------------------
 function migrateLegacyImage(img) {
@@ -233,7 +263,7 @@ const diskStorage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, UPLOADS_DIR),
   filename: (req, file, cb) => {
     const ext = (path.extname(file.originalname) || '.jpg').toLowerCase();
-    const id  = Date.now().toString() + Math.floor(Math.random()*10000);
+    const id  = Date.now().toString() + crypto.randomBytes(4).toString('hex');
     cb(null, `${id}${ext}`);
   }
 });
@@ -263,19 +293,22 @@ app.get('/healthz', (_, res) => res.status(200).send('ok'));
 
 // 로그인/세션
 app.get('/login', (req, res) => res.redirect('/login.html'));
-app.post('/login', (req, res) => {
+app.post('/login', async (req, res) => {
   try {
     const { id, pw } = req.body || {};
-    if (id === 'hwaseon' && pw === 'hwaseon@00') {
-      req.session.user = { id: 'admin', role: 'admin' };
-      return res.json({ success: true, role: 'admin' });
-    }
-    const user = users.find(u => u.id === id && u.pw === pw);
-    if (user) {
-      req.session.user = { id: user.id, role: user.role };
-      return res.json({ success: true, role: user.role });
-    }
-    res.status(401).json({ error: '비밀번호가 올바르지 않습니다.' });
+    if (!id || !pw) return res.status(400).json({ error: '아이디와 비밀번호를 입력해주세요.' });
+
+    const user = users.find(u => u.id === id);
+    if (!user) return res.status(401).json({ error: '아이디 또는 비밀번호가 올바르지 않습니다.' });
+
+    const ok = await bcrypt.compare(pw, user.passwordHash || '');
+    if (!ok) return res.status(401).json({ error: '아이디 또는 비밀번호가 올바르지 않습니다.' });
+
+    req.session.user = { id: user.id, role: user.role };
+    req.session.save(err => {
+      if (err) return res.status(500).json({ error: '세션 저장 오류' });
+      res.json({ success: true, role: user.role });
+    });
   } catch (e) {
     console.error('Login error:', e);
     res.status(500).json({ error: '로그인 중 오류가 발생했습니다.' });
@@ -316,15 +349,18 @@ app.get('/users', (req, res) => {
     res.status(500).json({ error: '사용자 목록 조회 중 오류가 발생했습니다.' });
   }
 });
-app.post('/register', (req, res) => {
+app.post('/register', async (req, res) => {
   try {
+    if (!req.session.user || req.session.user.role !== 'admin')
+      return res.status(403).json({ error: '관리자만 사용자를 등록할 수 있습니다.' });
     const { id, pw } = req.body || {};
     if (!id || !pw) return res.status(400).json({ error: '아이디와 비밀번호를 모두 입력해주세요.' });
     if (users.some(u => u.id === id)) return res.status(400).json({ error: '이미 존재하는 아이디입니다.' });
-    const newUser = { id, pw, role: 'user', createdAt: new Date().toISOString() };
+    const passwordHash = await bcrypt.hash(pw, 10);
+    const newUser = { id, passwordHash, role: 'user', createdAt: new Date().toISOString() };
     users.push(newUser);
     persistUsers();
-    res.json({ success: true, user: newUser });
+    res.json({ success: true, user: { id: newUser.id, role: newUser.role, createdAt: newUser.createdAt } });
   } catch (e) {
     console.error('Register error:', e);
     res.status(500).json({ error: '사용자 등록 중 오류가 발생했습니다.' });
@@ -350,6 +386,7 @@ app.delete('/users/:id', (req, res) => {
 // 업로드(디스크 직저장)
 app.post('/upload', uploadDisk.single('image'), (req, res) => {
   try {
+    if (!req.session.user) return res.status(401).json({ error: '로그인이 필요합니다.' });
     if (!req.file) return res.status(400).json({ error: '이미지 파일이 필요합니다.' });
 
     const filename = req.file.filename;     // "<id>.<ext>"
@@ -530,15 +567,21 @@ app.get('/image/:id/daily-visits', (req, res) => {
   }
 });
 
-// 대시보드 데이터
+// 대시보드 데이터 (페이지네이션: ?page=1&limit=20)
 app.get('/dashboard-data', (req, res) => {
   try {
     if (!req.session.user) return res.status(401).json({ error: 'Not authenticated' });
+
+    const PAGE_LIMIT = 20;
+    const page  = Math.max(1, parseInt(req.query.page)  || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || PAGE_LIMIT));
+    const blogFilter = (req.query.blog || '').toLowerCase();
+
     const base = (req.session.user.role === 'admin')
       ? images
       : images.filter(img => img.owner === req.session.user.id);
 
-    // ★ 각 레코드에 blogUrl 필드 계산해 포함
+    // blogUrl 계산
     const withBlog = base.map(img => {
       let blogUrl = null;
       if (img.topReferers && typeof img.topReferers === 'object') {
@@ -548,9 +591,22 @@ app.get('/dashboard-data', (req, res) => {
         blogUrl = best ? best[0] : null;
       }
       return { ...img, blogUrl };
-    });
+    }).sort((a,b) => Number(b.id||0) - Number(a.id||0));
 
-    res.json(withBlog);
+    // 블로그 필터 (서버사이드)
+    const filtered = blogFilter
+      ? withBlog.filter(img => {
+          const tr = img.topReferers;
+          if (!tr || typeof tr !== 'object') return false;
+          return Object.keys(tr).some(k => k.toLowerCase().includes(blogFilter));
+        })
+      : withBlog;
+
+    const total = filtered.length;
+    const totalPages = Math.ceil(total / limit) || 1;
+    const items = filtered.slice((page - 1) * limit, page * limit);
+
+    res.json({ items, total, page, totalPages, limit });
   } catch (e) {
     console.error('Dashboard data error:', e);
     res.status(500).json({ error: '대시보드 데이터 조회 중 오류가 발생했습니다.' });
@@ -620,9 +676,14 @@ app.get('/dashboard-excel', async (req, res) => {
 // 삭제
 app.delete('/image/:id', (req, res) => {
   try {
+    if (!req.session.user) return res.status(401).json({ error: '로그인이 필요합니다.' });
     const id = req.params.id;
     const idx = images.findIndex(img => img.id === id);
     if (idx === -1) return res.status(404).json({ error: '이미지를 찾을 수 없습니다.' });
+
+    const isAdmin = req.session.user.role === 'admin';
+    if (!isAdmin && images[idx].owner !== req.session.user.id)
+      return res.status(403).json({ error: '권한이 없습니다.' });
 
     const filePath = path.join(UPLOADS_DIR, images[idx].filename);
     if (fs.existsSync(filePath)) {
@@ -641,11 +702,16 @@ app.delete('/image/:id', (req, res) => {
 // 교체(파일 내용만 덮어쓰기, URL/파일명 유지)
 app.post('/replace-image', uploadMem.single('image'), (req, res) => {
   try {
+    if (!req.session.user) return res.status(401).json({ success: false, error: '로그인이 필요합니다.' });
     const id = req.body.id;
     if (!id || !req.file) return res.json({ success: false, error: 'ID 또는 파일 누락' });
 
     const target = images.find(img => img.id === id);
     if (!target) return res.json({ success: false, error: '이미지 ID 불일치' });
+
+    const isAdmin = req.session.user.role === 'admin';
+    if (!isAdmin && target.owner !== req.session.user.id)
+      return res.status(403).json({ success: false, error: '권한이 없습니다.' });
 
     const imagePath = path.join(UPLOADS_DIR, target.filename);
     fs.writeFileSync(imagePath, req.file.buffer);  // 기존 파일 내용만 교체
@@ -720,6 +786,7 @@ function renderTextServer({ text, fontSize, color, bgColor, canvasWidth }) {
 // target: 'mobile'(기본) → 기존 파일 교체 / 'pc' → {id}_pc.png 별도 생성
 app.post('/batch-replace-text', express.json(), (req, res) => {
   try {
+    if (!req.session.user) return res.status(401).json({ success: false, error: '로그인이 필요합니다.' });
     const items = req.body?.items;
     if (!Array.isArray(items) || items.length === 0)
       return res.json({ success: false, error: 'items 배열 필요' });
