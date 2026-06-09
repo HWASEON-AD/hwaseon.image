@@ -591,7 +591,13 @@ app.get('/dashboard-data', (req, res) => {
         blogUrl = best ? best[0] : null;
       }
       return { ...img, blogUrl };
-    }).sort((a,b) => parseInt(b.id||'0', 10) - parseInt(a.id||'0', 10));
+    }).sort((a,b) => {
+      // 앞 13자리(Date.now 타임스탬프)만 비교 — 21자리 순수숫자 ID를 parseInt하면 Number 정밀도 초과로 오정렬됨
+      const aTs = parseInt((a.id||'').slice(0,13), 10) || 0;
+      const bTs = parseInt((b.id||'').slice(0,13), 10) || 0;
+      if (bTs !== aTs) return bTs - aTs;
+      return (b.id||'').localeCompare(a.id||'');
+    });
 
     // 블로그 필터 (서버사이드)
     const filtered = blogFilter
