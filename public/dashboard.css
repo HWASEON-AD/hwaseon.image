@@ -75,7 +75,10 @@ body { font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Segoe UI',
 .row__url:hover { background: #f5f5f5; border-color: #d4d4d4; }
 .row__url.copied { background: #e8f5e9; color: var(--success); border-color: #a5d6a7; }
 
-.row__memo { flex: 0 0 180px; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row__memo { flex: 0 0 180px; font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; position: relative; }
+.row__memo:hover { overflow: visible; white-space: normal; background: #fff; border: 1px solid #d4d4d4; border-radius: 6px; padding: 4px 8px; z-index: 10; box-shadow: 0 2px 8px rgba(0,0,0,.12); max-width: 320px; word-break: break-all; }
+
+mark.hl { background: #fff176; color: inherit; border-radius: 2px; padding: 0 1px; font-style: normal; }
 
 .row__replaced { flex: 0 0 140px; font-size: 11px; color: #bdbdbd; white-space: nowrap; }
 

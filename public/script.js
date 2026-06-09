@@ -509,6 +509,14 @@ function renderCompactResult({ mount, imageUrl, items }) {
     popup.classList.remove('hidden');
   }
 
+  /* ── 검색어 하이라이트 ── */
+  function highlight(text, query) {
+    const escaped = escapeHtml(text);
+    if (!query) return escaped;
+    const safe = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return escaped.replace(new RegExp(safe, 'gi'), m => `<mark class="hl">${m}</mark>`);
+  }
+
   /* ── 이미지 행 렌더 ── */
   function renderImageList() {
     const images = pageImages;
@@ -529,8 +537,8 @@ function renderCompactResult({ mount, imageUrl, items }) {
       row.dataset.imageId = imgId;
       row.innerHTML = `
         <button class="row__view" data-img-id="${imgId}">이미지 보기</button>
-        <span class="row__url" data-url="${escapeHtml(fullUrl)}" title="${escapeHtml(fullUrl)}">${escapeHtml(fullUrl)}</span>
-        <span class="row__memo" title="${escapeHtml(memo)}">${escapeHtml(memo)}</span>
+        <span class="row__url" data-url="${escapeHtml(fullUrl)}" title="${escapeHtml(fullUrl)}">${highlight(fullUrl, filterValue)}</span>
+        <span class="row__memo" title="${escapeHtml(memo)}">${highlight(memo, filterValue)}</span>
         <span class="row__replaced">${replacedAt}</span>
         <div class="row__actions">
           <button class="btn btn--xs btn--primary row__replace" data-img-id="${imgId}">교체</button>
