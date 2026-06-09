@@ -608,8 +608,9 @@ function renderCompactResult({ mount, imageUrl, items }) {
   }
 
   /* ── 체크박스 선택/드래그 다중선택 ── */
-  let dragSelecting = false;   // 드래그 중 여부
-  let dragValue = true;        // 드래그로 적용할 체크 상태(시작 체크박스 기준 반전)
+  let dragSelecting = false;
+  let dragValue = true;
+  let dragStartEl = null;
 
   // 현재 선택된 체크박스의 이미지 ID 목록 수집
   function getSelectedIds() {
@@ -630,22 +631,25 @@ function renderCompactResult({ mount, imageUrl, items }) {
     const checks = $$('.row__check', grid);
 
     checks.forEach(chk => {
-      // 일반 클릭(개별 토글) 시 전체선택 동기화
+      // 개별 클릭 → 전체선택 동기화
       chk.addEventListener('change', syncSelectAll);
 
-      // 드래그 시작
-      chk.addEventListener('mousedown', (e) => {
-        e.preventDefault();              // 텍스트 선택 방지
-        dragSelecting = true;
-        dragValue = !chk.checked;        // 시작 체크박스를 반전시킨 값으로 드래그 적용
-        chk.checked = dragValue;
-        grid.classList.add('drag-selecting');
-        syncSelectAll();
+      // mousedown: 드래그 준비만 (e.preventDefault 금지 — 클릭 막힘)
+      chk.addEventListener('mousedown', () => {
+        dragStartEl = chk;
+        dragValue = !chk.checked;
       });
 
-      // 드래그가 지나가는 체크박스 모두 선택
+      // mouseover: 다른 체크박스로 넘어오면 드래그 모드 시작
       chk.addEventListener('mouseover', () => {
-        if (!dragSelecting) return;
+        if (!dragStartEl || dragStartEl === chk) return;
+        if (!dragSelecting) {
+          dragSelecting = true;
+          dragStartEl.checked = dragValue;
+          grid.classList.add('drag-selecting');
+          document.body.style.userSelect = 'none';
+          syncSelectAll();
+        }
         chk.checked = dragValue;
         syncSelectAll();
       });
@@ -654,11 +658,14 @@ function renderCompactResult({ mount, imageUrl, items }) {
 
   // 드래그 종료 (문서 어디서 떼도 종료)
   document.addEventListener('mouseup', () => {
-    if (dragSelecting) {
-      dragSelecting = false;
-      grid.classList.remove('drag-selecting');
-    }
+    dragSelecting = false;
+    dragStartEl = null;
+    grid.classList.remove('drag-selecting');
+    document.body.style.userSelect = '';
   });
+
+  // 브라우저 drag-and-drop 붕뜨는 현상 차단
+  grid.addEventListener('dragstart', e => e.preventDefault());
 
   // 전체선택 체크박스 → 모든 행 체크박스 토글
   $('#selectAllCheck')?.addEventListener('change', (e) => {
