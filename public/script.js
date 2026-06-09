@@ -531,14 +531,18 @@ function renderCompactResult({ mount, imageUrl, items }) {
       const fullUrl = `${location.origin}${imgUrl}`;
       const memo = img.memo || '';
       const replacedAt = img.replacedAt ? `마지막 교체: ${formatDate(img.replacedAt)}` : '';
+      const todayViews = img.todayViews || 0;   // 오늘 방문수 (서버 dashboard-data 제공)
+      const totalViews = img.views || 0;        // 누적 방문수
 
       const row = document.createElement('div');
       row.className = 'img-row';
       row.dataset.imageId = imgId;
       row.innerHTML = `
+        <input type="checkbox" class="row__check" data-img-id="${imgId}" />
         <button class="row__view" data-img-id="${imgId}">이미지 보기</button>
         <span class="row__url" data-url="${escapeHtml(fullUrl)}" title="${escapeHtml(fullUrl)}">${highlight(fullUrl, filterValue)}</span>
         <span class="row__memo" title="${escapeHtml(memo)}">${highlight(memo, filterValue)}</span>
+        <span class="row__stats">오늘 <b>${todayViews}</b> / 누적 <b>${totalViews}</b></span>
         <span class="row__replaced">${replacedAt}</span>
         <div class="row__actions">
           <button class="btn btn--xs btn--primary row__replace" data-img-id="${imgId}">교체</button>
@@ -598,7 +602,70 @@ function renderCompactResult({ mount, imageUrl, items }) {
         } catch { showToast('삭제 실패', 'error'); }
       });
     });
+
+    // 체크박스 드래그 다중선택 + 전체선택 동기화
+    wireRowCheckboxes();
   }
+
+  /* ── 체크박스 선택/드래그 다중선택 ── */
+  let dragSelecting = false;   // 드래그 중 여부
+  let dragValue = true;        // 드래그로 적용할 체크 상태(시작 체크박스 기준 반전)
+
+  // 현재 선택된 체크박스의 이미지 ID 목록 수집
+  function getSelectedIds() {
+    return $$('.row__check', grid).filter(c => c.checked).map(c => c.dataset.imgId);
+  }
+
+  // 전체선택 체크박스 상태를 행 체크박스 상태에 맞춰 갱신
+  function syncSelectAll() {
+    const all = $$('.row__check', grid);
+    const selectAll = $('#selectAllCheck');
+    if (!selectAll) return;
+    const checkedCount = all.filter(c => c.checked).length;
+    selectAll.checked = all.length > 0 && checkedCount === all.length;
+    selectAll.indeterminate = checkedCount > 0 && checkedCount < all.length;
+  }
+
+  function wireRowCheckboxes() {
+    const checks = $$('.row__check', grid);
+
+    checks.forEach(chk => {
+      // 일반 클릭(개별 토글) 시 전체선택 동기화
+      chk.addEventListener('change', syncSelectAll);
+
+      // 드래그 시작
+      chk.addEventListener('mousedown', (e) => {
+        e.preventDefault();              // 텍스트 선택 방지
+        dragSelecting = true;
+        dragValue = !chk.checked;        // 시작 체크박스를 반전시킨 값으로 드래그 적용
+        chk.checked = dragValue;
+        grid.classList.add('drag-selecting');
+        syncSelectAll();
+      });
+
+      // 드래그가 지나가는 체크박스 모두 선택
+      chk.addEventListener('mouseover', () => {
+        if (!dragSelecting) return;
+        chk.checked = dragValue;
+        syncSelectAll();
+      });
+    });
+  }
+
+  // 드래그 종료 (문서 어디서 떼도 종료)
+  document.addEventListener('mouseup', () => {
+    if (dragSelecting) {
+      dragSelecting = false;
+      grid.classList.remove('drag-selecting');
+    }
+  });
+
+  // 전체선택 체크박스 → 모든 행 체크박스 토글
+  $('#selectAllCheck')?.addEventListener('change', (e) => {
+    const checked = e.target.checked;
+    $$('.row__check', grid).forEach(c => { c.checked = checked; });
+    e.target.indeterminate = false;
+  });
 
   /* ── 교체 모달 ── */
   let replaceTargetId = null;
@@ -815,6 +882,74 @@ function renderCompactResult({ mount, imageUrl, items }) {
     if (bulkBtn) {
       bulkBtn.onclick = () => {
         $('#bulkTextModal')?.classList.remove('hidden');
+      };
+    }
+
+    // 선택 삭제 버튼
+    const bulkDeleteBtn = $('#bulkDeleteBtn');
+    if (bulkDeleteBtn) {
+      bulkDeleteBtn.onclick = async () => {
+        const ids = getSelectedIds();
+        if (!ids.length) { showToast('선택된 이미지가 없습니다.', 'error'); return; }
+        if (!confirm(`선택한 ${ids.length}개 이미지를 삭제하시겠습니까?`)) return;
+        try {
+          const r = await j('/images/batch', {
+            method: 'DELETE',
+            body: JSON.stringify({ ids })
+          });
+          if (r?.success) {
+            showToast(`${r.deleted}개 삭제됐습니다.`, 'success');
+            // 현재 페이지가 비게 되면 이전 페이지로 보정
+            totalCount = Math.max(0, totalCount - (r.deleted || 0));
+            const targetPage = currentPage > totalPages ? totalPages : currentPage;
+            await loadPage(targetPage);
+            renderImageList();
+            renderPagination();
+            const selectAll = $('#selectAllCheck');
+            if (selectAll) { selectAll.checked = false; selectAll.indeterminate = false; }
+          } else {
+            showToast('일괄 삭제 실패', 'error');
+          }
+        } catch (e) {
+          console.error('일괄 삭제 오류:', e);
+          showToast('일괄 삭제 실패', 'error');
+        }
+      };
+    }
+
+    // 선택 다운로드 버튼 (URL+메모+방문수 엑셀)
+    const bulkDownloadBtn = $('#bulkDownloadBtn');
+    if (bulkDownloadBtn) {
+      bulkDownloadBtn.onclick = () => {
+        const ids = getSelectedIds();
+        if (!ids.length) { showToast('선택된 이미지가 없습니다.', 'error'); return; }
+        if (typeof XLSX === 'undefined') { showToast('엑셀 라이브러리 없음', 'error'); return; }
+
+        // 선택된 이미지 데이터 수집 (현재 페이지 기준)
+        const selectedImgs = pageImages.filter(img => {
+          const id = img.id || (img.url || '').split('/').pop();
+          return ids.includes(id);
+        });
+
+        // 1행: 항목명 / 2행부터: 데이터
+        const aoa = [['URL', '메모', '오늘방문수', '누적방문수']];
+        selectedImgs.forEach(img => {
+          const url = img.url ? `${location.origin}${img.url}` : '';
+          aoa.push([
+            url,
+            img.memo || '',
+            img.todayViews || 0,
+            img.views || 0
+          ]);
+        });
+
+        const ws = XLSX.utils.aoa_to_sheet(aoa);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, '선택이미지');
+
+        // 파일명: 선택이미지_YYYYMMDD.xlsx
+        const today = new Date().toISOString().slice(0,10).replace(/-/g, '');
+        XLSX.writeFile(wb, `선택이미지_${today}.xlsx`);
       };
     }
 

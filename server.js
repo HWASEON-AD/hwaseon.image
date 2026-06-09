@@ -581,7 +581,10 @@ app.get('/dashboard-data', (req, res) => {
       ? images
       : images.filter(img => img.owner === req.session.user.id);
 
-    // blogUrl 계산
+    // 오늘 날짜 (YYYY-MM-DD)
+    const todayStr = new Date().toISOString().slice(0,10);
+
+    // blogUrl + todayViews(오늘 방문수) 계산
     const withBlog = base.map(img => {
       let blogUrl = null;
       if (img.topReferers && typeof img.topReferers === 'object') {
@@ -590,7 +593,9 @@ app.get('/dashboard-data', (req, res) => {
           .sort((a,b)=>b[1]-a[1])[0];
         blogUrl = best ? best[0] : null;
       }
-      return { ...img, blogUrl };
+      // 오늘 방문수: dailyCounts에서 오늘 날짜 키 값 (없으면 0)
+      const todayViews = (img.dailyCounts?.[todayStr]) || 0;
+      return { ...img, blogUrl, todayViews };
     }).sort((a,b) => {
       // 앞 13자리(Date.now 타임스탬프)만 비교 — 21자리 순수숫자 ID를 parseInt하면 Number 정밀도 초과로 오정렬됨
       const aTs = parseInt((a.id||'').slice(0,13), 10) || 0;
@@ -681,6 +686,50 @@ app.get('/dashboard-excel', async (req, res) => {
   } catch (e) {
     console.error('Excel download error:', e);
     res.status(500).json({ error: '엑셀 다운로드 중 오류가 발생했습니다.' });
+  }
+});
+
+// 선택 일괄 삭제 — body { ids: [...] }
+// ★ :id 라우트보다 먼저 선언해야 '/images/batch'가 '/image/:id'와 충돌하지 않음(경로 prefix가 다르므로 안전하지만 명시적 우선)
+app.delete('/images/batch', (req, res) => {
+  try {
+    if (!req.session.user) return res.status(401).json({ error: '로그인이 필요합니다.' });
+
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    if (!ids.length) return res.status(400).json({ error: '삭제할 이미지 ID가 없습니다.' });
+
+    const isAdmin = req.session.user.role === 'admin';
+    let deleted = 0;
+
+    for (const id of ids) {
+      const idx = images.findIndex(img => img.id === id);
+      if (idx === -1) continue;  // 없는 ID는 건너뜀
+
+      // 권한 확인: 관리자가 아니면 본인 소유만 삭제
+      if (!isAdmin && images[idx].owner !== req.session.user.id) continue;
+
+      // 파일 삭제 (실패해도 진행, 원인 출력)
+      const filePath = path.join(UPLOADS_DIR, images[idx].filename);
+      if (fs.existsSync(filePath)) {
+        try { fs.unlinkSync(filePath); } catch (err) { console.error('[batch delete] 파일 삭제 실패:', images[idx].filename, err.message); }
+      }
+      // PC 버전 파일도 있으면 삭제
+      if (images[idx].pcFilename) {
+        const pcPath = path.join(UPLOADS_DIR, images[idx].pcFilename);
+        if (fs.existsSync(pcPath)) {
+          try { fs.unlinkSync(pcPath); } catch (err) { console.error('[batch delete] PC 파일 삭제 실패:', images[idx].pcFilename, err.message); }
+        }
+      }
+
+      images.splice(idx, 1);
+      deleted++;
+    }
+
+    persistImages();
+    res.json({ success: true, deleted });
+  } catch (e) {
+    console.error('이미지 일괄 삭제 오류:', e);
+    res.status(500).json({ error: '이미지 일괄 삭제 중 오류가 발생했습니다.' });
   }
 });
 
