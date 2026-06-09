@@ -631,17 +631,18 @@ function renderCompactResult({ mount, imageUrl, items }) {
     const checks = $$('.row__check', grid);
 
     checks.forEach(chk => {
-      // 개별 클릭 → 전체선택 동기화
+      // 단순 클릭 → 전체선택 동기화 (브라우저 기본 toggle에 맡김)
       chk.addEventListener('change', syncSelectAll);
 
-      // mousedown: 드래그 준비만 (e.preventDefault 금지 — 클릭 막힘)
-      chk.addEventListener('mousedown', () => {
+      // pointerdown: 드래그 시작점 기록만 (preventDefault 절대 금지)
+      chk.addEventListener('pointerdown', () => {
         dragStartEl = chk;
         dragValue = !chk.checked;
       });
 
-      // mouseover: 다른 체크박스로 넘어오면 드래그 모드 시작
-      chk.addEventListener('mouseover', () => {
+      // pointerenter: 마우스 버튼 누른 채 다른 체크박스에 진입하면 드래그 모드
+      chk.addEventListener('pointerenter', (e) => {
+        if (e.buttons !== 1) return;          // 왼쪽 버튼 안 눌린 상태면 무시
         if (!dragStartEl || dragStartEl === chk) return;
         if (!dragSelecting) {
           dragSelecting = true;
@@ -657,7 +658,7 @@ function renderCompactResult({ mount, imageUrl, items }) {
   }
 
   // 드래그 종료 (문서 어디서 떼도 종료)
-  document.addEventListener('mouseup', () => {
+  document.addEventListener('pointerup', () => {
     dragSelecting = false;
     dragStartEl = null;
     grid.classList.remove('drag-selecting');
