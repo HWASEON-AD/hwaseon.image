@@ -599,12 +599,17 @@ app.get('/dashboard-data', (req, res) => {
       return (b.id||'').localeCompare(a.id||'');
     });
 
-    // 블로그 필터 (서버사이드)
+    // 검색 필터 (서버사이드) — 이미지 URL, 메모, 블로그 referer 부분 일치
     const filtered = blogFilter
       ? withBlog.filter(img => {
+          if ((img.url||'').toLowerCase().includes(blogFilter)) return true;
+          if ((img.id||'').toLowerCase().includes(blogFilter)) return true;
+          if ((img.memo||'').toLowerCase().includes(blogFilter)) return true;
           const tr = img.topReferers;
-          if (!tr || typeof tr !== 'object') return false;
-          return Object.keys(tr).some(k => k.toLowerCase().includes(blogFilter));
+          if (tr && typeof tr === 'object') {
+            return Object.keys(tr).some(k => k.toLowerCase().includes(blogFilter));
+          }
+          return false;
         })
       : withBlog;
 
