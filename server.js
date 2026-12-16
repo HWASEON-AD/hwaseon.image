@@ -71,6 +71,23 @@ ensureDir(SESSIONS_DIR);
 
 // ---- 앱 기본 ---------------------------------------------------------------
 app.set('trust proxy', 1);
+
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+// ERP(hwaseon.com) iframe 임베드 허용 — HTML 화면 응답에만 붙인다.
+// 이미지 응답(/image/:id 등)·API 응답에는 붙이지 않는다.
+const FRAME_ANCESTORS_CSP = "frame-ancestors 'self' https://hwaseon.com https://www.hwaseon.com";
+const HTML_PAGE_PATHS = new Set(['/', '/dashboard']);
+app.use((req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    const p = req.path.toLowerCase().replace(/(.)\/+$/, '$1');
+    if (HTML_PAGE_PATHS.has(p) || /^\/[^/]+\.html$/.test(p)) {
+      res.setHeader('Content-Security-Policy', FRAME_ANCESTORS_CSP);
+    }
+  }
+  next();
+});
+
 app.use(express.static('public'));
 app.use(express.json());
 
@@ -86,6 +103,9 @@ app.use((req, res, next) => {
 
 // 세션
 app.use(session({
+  // 쿠키 이름 변경: 예전 SameSite=Lax 쿠키(connect.sid)와 새 Partitioned 쿠키가 같은 이름으로 겹쳐
+  // 예전 쿠키가 먼저 읽히는 일을 막는다 (배포 후 1회 재로그인)
+  name: 'hws.sid',
   secret: process.env.SESSION_SECRET || 'hwaseon-image-secret-key',
   resave: false,
   saveUninitialized: false,
@@ -97,11 +117,34 @@ app.use(session({
   }),
   cookie: {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
+    secure: IS_PROD,
     maxAge: 24 * 60 * 60 * 1000,
-    sameSite: 'lax'
+    // 운영: ERP iframe 안에서도 로그인이 유지되도록 SameSite=None + Partitioned(CHIPS). 로컬 http 는 기존대로 lax
+    sameSite: IS_PROD ? 'none' : 'lax',
+    partitioned: IS_PROD
   }
 }));
+
+// SameSite=None 보완 — 세션으로 인증된 상태 변경 요청은 Origin(없으면 Referer)이 자기 사이트일 때만 통과.
+// Origin·Referer 가 둘 다 없는 요청(서버 간 호출·스크립트)과 세션 없는 요청은 기존 동작 그대로.
+const OWN_ORIGINS = new Set(['https://hwaseon-image.com', 'https://www.hwaseon-image.com']);
+app.use((req, res, next) => {
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
+  if (!req.session?.user) return next();
+  const src = req.headers.origin || req.headers.referer;
+  if (!src) {
+    // 브라우저만 붙이는 헤더 — 서버 간 호출에는 없다
+    if (req.headers['sec-fetch-site'] !== 'cross-site') return next();
+  } else {
+    try {
+      const u = new URL(src);
+      const sameHost = IS_PROD ? u.origin === 'https://' + req.get('host') : u.host === req.get('host');
+      if (OWN_ORIGINS.has(u.origin) || sameHost) return next();
+    } catch (_) { /* 'null' 등 해석 불가 → 거부 */ }
+  }
+  console.warn('[CSRF] 출처 불일치 차단:', req.method, req.path, src || 'sec-fetch-site=cross-site');
+  return res.status(403).json({ success: false, error: '허용되지 않은 출처의 요청입니다.' });
+});
 
 // ---- 데이터 로드 ------------------------------------------------------------
 const ADMIN_ID       = process.env.ADMIN_ID       || 'hwaseon';
