@@ -74,6 +74,24 @@ app.set('trust proxy', 1);
 
 const IS_PROD = process.env.NODE_ENV === 'production';
 
+// 비밀값 읽기 — 운영(NODE_ENV=production)에서는 환경변수가 없거나 예전 기본값(소스에 공개됨)이면
+// 기본값으로 뜨지 않고 시작을 멈춘다. 개발 환경에서만 기본값으로 계속 실행.
+const LEGACY_DEFAULTS = {
+  SESSION_SECRET: 'hwaseon-image-secret-key',
+  ADMIN_PASSWORD: 'hwaseon@00'
+};
+function readSecret(name) {
+  const v = process.env[name];
+  if (v && v !== LEGACY_DEFAULTS[name]) return v;
+  if (IS_PROD) {
+    console.error(`[FATAL] ${name} 환경변수가 ${v ? '예전 기본값과 같습니다' : '없습니다'} — 운영에서는 기본값으로 시작하지 않습니다. Render 환경변수에 ${name} 을 넣고 다시 배포하세요.`);
+    process.exit(1);
+  }
+  console.warn(`[WARN] ${name} 미설정 — 개발용 기본값 사용 중`);
+  return v || LEGACY_DEFAULTS[name];
+}
+const SESSION_SECRET = readSecret('SESSION_SECRET');
+
 // ERP(hwaseon.com) iframe 임베드 허용 — HTML 화면 응답에만 붙인다.
 // 이미지 응답(/image/:id 등)·API 응답에는 붙이지 않는다.
 const FRAME_ANCESTORS_CSP = "frame-ancestors 'self' https://hwaseon.com https://www.hwaseon.com";
@@ -106,7 +124,7 @@ app.use(session({
   // 쿠키 이름 변경: 예전 SameSite=Lax 쿠키(connect.sid)와 새 Partitioned 쿠키가 같은 이름으로 겹쳐
   // 예전 쿠키가 먼저 읽히는 일을 막는다 (배포 후 1회 재로그인)
   name: 'hws.sid',
-  secret: process.env.SESSION_SECRET || 'hwaseon-image-secret-key',
+  secret: SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
   store: new FileStore({
@@ -148,7 +166,9 @@ app.use((req, res, next) => {
 
 // ---- 데이터 로드 ------------------------------------------------------------
 const ADMIN_ID       = process.env.ADMIN_ID       || 'hwaseon';
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'hwaseon@00';
+const ADMIN_PASSWORD = readSecret('ADMIN_PASSWORD');
+// 관리자 비밀번호 동기화 표식 — 같은 ADMIN_PASSWORD 로는 한 번만 덮어쓴다
+const adminSyncTag = (pw) => crypto.createHash('sha256').update('hwaseon-image-admin-sync:' + pw).digest('hex').slice(0, 16);
 
 let users  = loadJson(USERS_FILE, []);
 let images = loadJson(IMAGES_FILE, []);
@@ -173,8 +193,19 @@ function persistImages() { saveJson(IMAGES_FILE, images); }
   const adminUser = users.find(u => u.id === ADMIN_ID);
   if (!adminUser) {
     const passwordHash = await bcrypt.hash(ADMIN_PASSWORD, 10);
-    users.unshift({ id: ADMIN_ID, passwordHash, role: 'admin', createdAt: new Date().toISOString() });
+    users.unshift({ id: ADMIN_ID, passwordHash, role: 'admin', createdAt: new Date().toISOString(),
+      ...(process.env.ADMIN_PASSWORD ? { adminPwSyncTag: adminSyncTag(ADMIN_PASSWORD) } : {}) });
     changed = true;
+  } else if (process.env.ADMIN_PASSWORD) {
+    // 이미 있는 관리자 계정은 예전에는 처음 만들 때의 비밀번호가 계속 쓰였다 →
+    // ADMIN_PASSWORD 환경변수 값이 바뀌면 그 값으로 1회 맞춘다
+    const tag = adminSyncTag(ADMIN_PASSWORD);
+    if (adminUser.adminPwSyncTag !== tag) {
+      adminUser.passwordHash = await bcrypt.hash(ADMIN_PASSWORD, 10);
+      adminUser.adminPwSyncTag = tag;
+      changed = true;
+      console.log('[boot] 관리자 계정 비밀번호를 ADMIN_PASSWORD 로 맞춤:', ADMIN_ID);
+    }
   }
 
   if (changed) persistUsers();
@@ -386,7 +417,8 @@ app.get('/users', (req, res) => {
   try {
     if (!req.session.user || req.session.user.role !== 'admin')
       return res.status(403).json({ error: '권한이 없습니다.' });
-    res.json(users);
+    // 비밀번호 해시 등은 내보내지 않는다 (화면은 id·role 만 쓴다)
+    res.json(users.map(u => ({ id: u.id, role: u.role, createdAt: u.createdAt })));
   } catch (e) {
     console.error('Users list error:', e);
     res.status(500).json({ error: '사용자 목록 조회 중 오류가 발생했습니다.' });
