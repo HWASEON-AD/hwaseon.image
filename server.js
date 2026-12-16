@@ -33,6 +33,20 @@ try {
   console.warn('[canvas] @napi-rs/canvas not available:', e.message);
 }
 
+// 처리 안 된 오류로 프로세스가 죽지 않게 — 로그만 남기고 계속(이미지 공개 주소 우선).
+// listen 전에 난 치명 오류(포트 사용 중 등)는 종료한다.
+let LISTENING = false;
+process.on('unhandledRejection', (reason) => {
+  console.error('[unhandledRejection] (프로세스 유지)', reason && reason.stack || reason);
+});
+process.on('uncaughtException', (err) => {
+  if (!LISTENING) {
+    console.error('[uncaughtException] listen 전 치명 오류 — 종료', err && err.stack || err);
+    process.exit(1);
+  }
+  console.error('[uncaughtException] (프로세스 유지)', err && err.stack || err);
+});
+
 const app  = express();
 const PORT = process.env.PORT || 3000;
 
@@ -204,8 +218,24 @@ const ADMIN_PASSWORD = readSecret('ADMIN_PASSWORD');
 const ADMIN_SYNC_ENABLED = SECRET_SOURCE.ADMIN_PASSWORD === 'env' && !SESSION_SECRET_IS_TEMP;
 const adminSyncTag = (pw) => crypto.createHmac('sha256', SESSION_SECRET).update('hwaseon-image-admin-sync:' + pw).digest('hex').slice(0, 32);
 
-let users  = loadJson(USERS_FILE, []);
-let images = loadJson(IMAGES_FILE, []);
+// 배열 파일 읽기 — 실패하거나 배열이 아니면 잠깐 쉬고 다시(최대 3회). 그래도 안 되면 원본 보존·읽기 전용.
+function loadJsonArray(file, tries = 3) {
+  if (!fs.existsSync(file)) { saveJson(file, []); return []; }
+  let lastErr = '';
+  for (let k = 1; k <= tries; k++) {
+    try {
+      const v = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (Array.isArray(v)) return v.filter(x => x && typeof x === 'object' && !Array.isArray(x));
+      lastErr = '배열이 아님(' + (v === null ? 'null' : typeof v) + ')';
+    } catch (e) { lastErr = e.message; }
+    if (k < tries) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); // 200ms 동기 대기
+  }
+  console.error(`[loadJson] ${file} 읽기/파싱 실패(${tries}회) — 원본을 덮어쓰지 않고 이번 실행 동안 읽기 전용으로 둠:`, lastErr);
+  READ_ONLY_FILES.add(file);
+  return [];
+}
+let users  = loadJsonArray(USERS_FILE);
+let images = loadJsonArray(IMAGES_FILE);
 
 function persistUsers()  { saveJson(USERS_FILE, users); }
 function persistImages() { saveJson(IMAGES_FILE, images); }
@@ -247,7 +277,7 @@ function persistImages() { saveJson(IMAGES_FILE, images); }
   }
 
   if (changed) persistUsers();
-})();
+})().catch(e => console.error('[boot] 사용자 마이그레이션 실패 — 건너뛰고 계속:', e && e.stack || e));
 
 // ---- 레거시 -> 집계형 마이그레이션 -----------------------------------------
 function migrateLegacyImage(img) {
@@ -289,12 +319,16 @@ function migrateLegacyImage(img) {
   return img;
 }
 let migrated = false;
-for (let i=0;i<images.length;i++) {
-  const img = images[i];
-  if (img && (img.ips || img.referers)) {
-    images[i] = migrateLegacyImage(img);
-    migrated = true;
+try {
+  for (let i=0;i<images.length;i++) {
+    const img = images[i];
+    if (img && (img.ips || img.referers)) {
+      images[i] = migrateLegacyImage(img);
+      migrated = true;
+    }
   }
+} catch (e) {
+  console.error('[boot] 이미지 레거시 마이그레이션 실패 — 건너뛰고 계속:', e && e.stack || e);
 }
 if (migrated) persistImages();
 
@@ -417,14 +451,14 @@ app.get('/login', (req, res) => res.redirect('/login.html'));
 app.post('/login', async (req, res) => {
   try {
     const { id, pw } = req.body || {};
-    if (!id || !pw) return res.status(400).json({ error: '아이디와 비밀번호를 입력해주세요.' });
+    if (typeof id !== 'string' || typeof pw !== 'string' || !id || !pw) return res.status(400).json({ error: '아이디와 비밀번호를 입력해주세요.' });
 
     const user = users.find(u => u.id === id);
     if (!user) return res.status(401).json({ error: '아이디 또는 비밀번호가 올바르지 않습니다.' });
 
-    // 운영에서 ADMIN_PASSWORD 가 정상 지정되지 않았으면 관리자 로그인은 무조건 거부(저장된 옛 해시로도 안 됨)
-    if (user.role === 'admin' && !ADMIN_PASSWORD) return res.status(401).json({ error: '아이디 또는 비밀번호가 올바르지 않습니다.' });
-    if (typeof pw !== 'string') return res.status(400).json({ error: '아이디와 비밀번호를 입력해주세요.' });
+    // 운영에서 관리자 비밀번호 동기화가 꺼져 있으면(ADMIN_PASSWORD 또는 SESSION_SECRET 이 정상 지정 안 됨)
+    // 저장된 관리자 해시가 옛 비밀번호일 수 있으므로 관리자 로그인은 무조건 거부
+    if (IS_PROD && user.role === 'admin' && !ADMIN_SYNC_ENABLED) return res.status(401).json({ error: '아이디 또는 비밀번호가 올바르지 않습니다.' });
     const ok = await bcrypt.compare(pw, user.passwordHash || '');
     if (!ok) return res.status(401).json({ error: '아이디 또는 비밀번호가 올바르지 않습니다.' });
 
@@ -539,10 +573,36 @@ app.post('/upload', uploadDisk.single('image'), (req, res) => {
 // 텍스트 → 이미지 생성
 
 // 이미지 제공(집계/캐시 포함)
+// images.json 을 읽지 못해(읽기 전용) 메타데이터가 없을 때 — 업로드 파일명 규칙(<id>.<ext>, PC 판 <id>_pc.png)으로 직접 내준다.
+// 통계·트래픽 제한은 건너뛴다(저장할 곳이 없으므로). id 는 영숫자·_·- 만(경로 조작 불가).
+const FALLBACK_EXTS = ['.jpg', '.jpeg', '.png', '.gif', '.webp'];
+function serveImageFallback(req, res, id) {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) return false;
+  const ext = FALLBACK_EXTS.find(e => fs.existsSync(path.join(UPLOADS_DIR, id + e)));
+  if (!ext) return false;
+  const ua = req.headers['user-agent'] || '';
+  const isMobile = /Mobi|Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  let serveFile = path.join(UPLOADS_DIR, id + ext);
+  const pcPath = path.join(UPLOADS_DIR, `${id}_pc.png`);
+  if (!isMobile && fs.existsSync(pcPath)) serveFile = pcPath;
+  const stat = fs.statSync(serveFile);
+  res.set('Last-Modified', stat.mtime.toUTCString());
+  res.set('ETag', `${stat.ino}-${stat.mtimeMs}-${stat.size}`);
+  res.set('Cache-Control', 'public, max-age=600, must-revalidate'); // 10분
+  res.set('Vary', 'User-Agent');
+  const map = { '.jpg':'image/jpeg', '.jpeg':'image/jpeg', '.png':'image/png', '.gif':'image/gif', '.webp':'image/webp' };
+  res.set('Content-Type', map[ext] || 'application/octet-stream');
+  res.sendFile(serveFile);
+  return true;
+}
+
 app.get('/image/:id', (req, res) => {
   const id = (req.params.id || '').replace(/\.[^/.]+$/,''); // 확장자 붙여도 허용
   const img = images.find(i => i.id === id);
-  if (!img) return res.status(404).json({ error: '이미지를 찾을 수 없습니다.' });
+  if (!img) {
+    if (READ_ONLY_FILES.has(IMAGES_FILE) && serveImageFallback(req, res, id)) return;
+    return res.status(404).json({ error: '이미지를 찾을 수 없습니다.' });
+  }
 
   const todayStr = new Date().toISOString().slice(0,10);
   if (!img.todayDate || img.todayDate !== todayStr) { img.todayDate = todayStr; img.todayCount = 0; }
@@ -1151,6 +1211,7 @@ app.use((err, req, res, next) => {
 
 // Start
 app.listen(PORT, '0.0.0.0', () => {
+  LISTENING = true;
   console.log(`[boot] listening on ${PORT}`);
   console.log(`[boot] DATA_DIR=${DATA_DIR}`);
   console.log(`[boot] UPLOADS_DIR=${UPLOADS_DIR}`);
