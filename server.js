@@ -53,15 +53,39 @@ const MAX_VISITS_PER_VISITOR = 10; // 각 방문자에 저장할 최근 시각 �
 
 // ---- 부팅 가드(디렉토리/파일) ----------------------------------------------
 function ensureDir(p) { try { fs.mkdirSync(p, { recursive: true }); } catch(_){} }
+// 읽기에 실패한 파일 — 원본을 지키기 위해 이번 실행 동안은 덮어쓰지 않는다(읽기 전용)
+const READ_ONLY_FILES = new Set();
 function loadJson(file, fallback) {
-  try { if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8')); }
-  catch (e) { console.error('[loadJson]', e); }
-  try { fs.writeFileSync(file, JSON.stringify(fallback, null, 2)); } catch (_) {}
-  return fallback;
+  if (!fs.existsSync(file)) {
+    saveJson(file, fallback);
+    return fallback;
+  }
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    if (!READ_ONLY_FILES.has(file)) {
+      console.error(`[loadJson] ${file} 읽기/파싱 실패 — 원본을 덮어쓰지 않고 이번 실행 동안 읽기 전용으로 둠:`, e.message);
+      READ_ONLY_FILES.add(file);
+    }
+    return fallback;
+  }
 }
+// 원자적 쓰기(tmp → rename). 읽기 전용 파일은 쓰지 않는다.
 function saveJson(file, data) {
-  try { fs.writeFileSync(file, JSON.stringify(data, null, 2)); }
-  catch (e) { console.error('[saveJson]', e); }
+  if (READ_ONLY_FILES.has(file)) {
+    console.error(`[saveJson] ${file} 은 읽기 실패로 읽기 전용 — 저장하지 않음(원본 보존)`);
+    return false;
+  }
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+    fs.renameSync(tmp, file);
+    return true;
+  } catch (e) {
+    console.error('[saveJson]', file, e.message);
+    try { fs.unlinkSync(tmp); } catch (_) {}
+    return false;
+  }
 }
 
 ensureDir(DATA_DIR);
@@ -74,23 +98,31 @@ app.set('trust proxy', 1);
 
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-// 비밀값 읽기 — 운영(NODE_ENV=production)에서는 환경변수가 없거나 예전 기본값(소스에 공개됨)이면
-// 기본값으로 뜨지 않고 시작을 멈춘다. 개발 환경에서만 기본값으로 계속 실행.
+// 비밀값 읽기 — 운영(NODE_ENV=production)에서 환경변수가 없거나 예전 기본값(소스에 공개됨)이면
+// [FATAL] 로그를 남기되 서버는 계속 뜬다(이미지 공개 주소는 절대 멈추면 안 된다).
+//  - SESSION_SECRET → 임시 무작위 값 (재시작마다 전원 재로그인)
+//  - ADMIN_PASSWORD → null = 관리자 계정 생성·동기화 안 함, 관리자 로그인 거부
+// 개발 환경에서만 예전 기본값으로 실행.
 const LEGACY_DEFAULTS = {
   SESSION_SECRET: 'hwaseon-image-secret-key',
   ADMIN_PASSWORD: 'hwaseon@00'
 };
+const SECRET_SOURCE = {}; // name → 'env' | 'missing'(운영, 대체값) | 'dev-default'
 function readSecret(name) {
   const v = process.env[name];
-  if (v && v !== LEGACY_DEFAULTS[name]) return v;
+  if (v && v !== LEGACY_DEFAULTS[name]) { SECRET_SOURCE[name] = 'env'; return v; }
   if (IS_PROD) {
-    console.error(`[FATAL] ${name} 환경변수가 ${v ? '예전 기본값과 같습니다' : '없습니다'} — 운영에서는 기본값으로 시작하지 않습니다. Render 환경변수에 ${name} 을 넣고 다시 배포하세요.`);
-    process.exit(1);
+    SECRET_SOURCE[name] = 'missing';
+    const what = name === 'SESSION_SECRET' ? '임시 무작위 값으로 계속 실행(재시작마다 전원 재로그인)' : '관리자 로그인은 모두 거부';
+    console.error(`[FATAL] ${name} 환경변수가 ${v ? '예전 기본값과 같습니다' : '없습니다'} — ${what}. Render 환경변수에 ${name} 을 넣고 다시 배포하세요.`);
+    return name === 'SESSION_SECRET' ? crypto.randomBytes(32).toString('hex') : null;
   }
+  SECRET_SOURCE[name] = 'dev-default';
   console.warn(`[WARN] ${name} 미설정 — 개발용 기본값 사용 중`);
   return v || LEGACY_DEFAULTS[name];
 }
 const SESSION_SECRET = readSecret('SESSION_SECRET');
+const SESSION_SECRET_IS_TEMP = SECRET_SOURCE.SESSION_SECRET === 'missing';
 
 // ERP(hwaseon.com) iframe 임베드 허용 — HTML 화면 응답에만 붙인다.
 // 이미지 응답(/image/:id 등)·API 응답에는 붙이지 않는다.
@@ -167,8 +199,10 @@ app.use((req, res, next) => {
 // ---- 데이터 로드 ------------------------------------------------------------
 const ADMIN_ID       = process.env.ADMIN_ID       || 'hwaseon';
 const ADMIN_PASSWORD = readSecret('ADMIN_PASSWORD');
-// 관리자 비밀번호 동기화 표식 — 같은 ADMIN_PASSWORD 로는 한 번만 덮어쓴다
-const adminSyncTag = (pw) => crypto.createHash('sha256').update('hwaseon-image-admin-sync:' + pw).digest('hex').slice(0, 16);
+// 관리자 비밀번호 동기화 표식 — HMAC(SESSION_SECRET, ADMIN_PASSWORD). 같은 값으로는 한 번만 덮어쓴다.
+// ADMIN_PASSWORD 가 환경변수로 정상 지정되고 SESSION_SECRET 도 임시값이 아닐 때만 쓴다.
+const ADMIN_SYNC_ENABLED = SECRET_SOURCE.ADMIN_PASSWORD === 'env' && !SESSION_SECRET_IS_TEMP;
+const adminSyncTag = (pw) => crypto.createHmac('sha256', SESSION_SECRET).update('hwaseon-image-admin-sync:' + pw).digest('hex').slice(0, 32);
 
 let users  = loadJson(USERS_FILE, []);
 let images = loadJson(IMAGES_FILE, []);
@@ -191,12 +225,16 @@ function persistImages() { saveJson(IMAGES_FILE, images); }
 
   // admin 계정 보장
   const adminUser = users.find(u => u.id === ADMIN_ID);
-  if (!adminUser) {
+  if (READ_ONLY_FILES.has(USERS_FILE)) {
+    console.error('[boot] users.json 을 읽지 못해 관리자 계정 생성·동기화를 건너뜀(원본 보존, 읽기 전용)');
+  } else if (!ADMIN_PASSWORD) {
+    console.error('[boot] ADMIN_PASSWORD 가 정상 지정되지 않아 관리자 계정 생성·비밀번호 동기화를 건너뜀(관리자 로그인 거부)');
+  } else if (!adminUser) {
     const passwordHash = await bcrypt.hash(ADMIN_PASSWORD, 10);
     users.unshift({ id: ADMIN_ID, passwordHash, role: 'admin', createdAt: new Date().toISOString(),
-      ...(process.env.ADMIN_PASSWORD ? { adminPwSyncTag: adminSyncTag(ADMIN_PASSWORD) } : {}) });
+      ...(ADMIN_SYNC_ENABLED ? { adminPwSyncTag: adminSyncTag(ADMIN_PASSWORD) } : {}) });
     changed = true;
-  } else if (process.env.ADMIN_PASSWORD) {
+  } else if (ADMIN_SYNC_ENABLED) {
     // 이미 있는 관리자 계정은 예전에는 처음 만들 때의 비밀번호가 계속 쓰였다 →
     // ADMIN_PASSWORD 환경변수 값이 바뀌면 그 값으로 1회 맞춘다
     const tag = adminSyncTag(ADMIN_PASSWORD);
@@ -365,6 +403,15 @@ const uploadMem = multer({
 // Health check
 app.get('/healthz', (_, res) => res.status(200).send('ok'));
 
+// 데이터 파일(users/images)을 읽지 못한 상태면 변경 요청은 받지 않는다 — 저장이 안 되는데 성공처럼 보이지 않게.
+// 이미지 보기(GET)·로그인/로그아웃은 그대로.
+app.use((req, res, next) => {
+  if (!(READ_ONLY_FILES.has(USERS_FILE) || READ_ONLY_FILES.has(IMAGES_FILE)) || ['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  if (req.path === '/login' || req.path === '/logout') return next();
+  console.error('[read-only] 데이터 파일 읽기 실패 상태라 변경 요청 거부:', req.method, req.path);
+  return res.status(503).json({ success: false, error: '데이터 파일 읽기 오류로 지금은 변경할 수 없습니다. 관리자에게 알려주세요.' });
+});
+
 // 로그인/세션
 app.get('/login', (req, res) => res.redirect('/login.html'));
 app.post('/login', async (req, res) => {
@@ -375,6 +422,9 @@ app.post('/login', async (req, res) => {
     const user = users.find(u => u.id === id);
     if (!user) return res.status(401).json({ error: '아이디 또는 비밀번호가 올바르지 않습니다.' });
 
+    // 운영에서 ADMIN_PASSWORD 가 정상 지정되지 않았으면 관리자 로그인은 무조건 거부(저장된 옛 해시로도 안 됨)
+    if (user.role === 'admin' && !ADMIN_PASSWORD) return res.status(401).json({ error: '아이디 또는 비밀번호가 올바르지 않습니다.' });
+    if (typeof pw !== 'string') return res.status(400).json({ error: '아이디와 비밀번호를 입력해주세요.' });
     const ok = await bcrypt.compare(pw, user.passwordHash || '');
     if (!ok) return res.status(401).json({ error: '아이디 또는 비밀번호가 올바르지 않습니다.' });
 
