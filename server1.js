@@ -23,7 +23,7 @@ const MAX_DAILY_TRAFFIC = 1500;
 
 // 관리자 기본값: 로컬 테스트 UX에 맞춤(관리자 탭은 PW만)
 const ADMIN_ID = process.env.ADMIN_ID || 'hwaseon';
-const ADMIN_PW = process.env.ADMIN_PW || 'hwaseon@00';
+const ADMIN_PW = process.env.ADMIN_PW || null;
 
 // 필수 디렉터리 보장
 [DATA_DIR, UPLOADS_DIR, SESSIONS_DIR].forEach(p => {
@@ -121,7 +121,7 @@ app.post('/login', (req, res) => {
     // 관리자: PW만 들어와도 허용
     const adminPwOnly = pw && (!id || id === '' || admin === true);
     if (adminPwOnly) {
-      if (pw === ADMIN_PW) {
+      if (ADMIN_PW && pw === ADMIN_PW) {
         req.session.user = { id: ADMIN_ID, role: 'admin' };
         return res.json({ success: true, role: 'admin' });
       }
@@ -132,7 +132,7 @@ app.post('/login', (req, res) => {
     if (!id || !pw) return res.status(400).json({ error: 'ID/PW가 비어 있습니다.' });
 
     // 관리자 일반 로그인도 허용
-    if (id === ADMIN_ID && pw === ADMIN_PW) {
+    if (id === ADMIN_ID && ADMIN_PW && pw === ADMIN_PW) {
       req.session.user = { id: ADMIN_ID, role: 'admin' };
       return res.json({ success: true, role: 'admin' });
     }

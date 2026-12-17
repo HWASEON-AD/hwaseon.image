@@ -116,10 +116,10 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 // [FATAL] 로그를 남기되 서버는 계속 뜬다(이미지 공개 주소는 절대 멈추면 안 된다).
 //  - SESSION_SECRET → 임시 무작위 값 (재시작마다 전원 재로그인)
 //  - ADMIN_PASSWORD → null = 관리자 계정 생성·동기화 안 함, 관리자 로그인 거부
-// 개발 환경에서만 예전 기본값으로 실행.
+// 개발 환경에서만 예전 기본값으로 실행. 단 ADMIN_PASSWORD 는 기본값이 없다 — 저장소가 공개라
+// 비밀번호를 코드에 적지 않는다. 개발에서도 환경변수로 넣어야 관리자 로그인이 된다.
 const LEGACY_DEFAULTS = {
-  SESSION_SECRET: 'hwaseon-image-secret-key',
-  ADMIN_PASSWORD: 'hwaseon@00'
+  SESSION_SECRET: 'hwaseon-image-secret-key'
 };
 const SECRET_SOURCE = {}; // name → 'env' | 'missing'(운영, 대체값) | 'dev-default'
 function readSecret(name) {
@@ -132,8 +132,8 @@ function readSecret(name) {
     return name === 'SESSION_SECRET' ? crypto.randomBytes(32).toString('hex') : null;
   }
   SECRET_SOURCE[name] = 'dev-default';
-  console.warn(`[WARN] ${name} 미설정 — 개발용 기본값 사용 중`);
-  return v || LEGACY_DEFAULTS[name];
+  console.warn(`[WARN] ${name} 미설정 — ${LEGACY_DEFAULTS[name] ? '개발용 기본값 사용 중' : '이 값을 쓰는 인증은 모두 거부'}`);
+  return v || LEGACY_DEFAULTS[name] || null;
 }
 const SESSION_SECRET = readSecret('SESSION_SECRET');
 const SESSION_SECRET_IS_TEMP = SECRET_SOURCE.SESSION_SECRET === 'missing';
